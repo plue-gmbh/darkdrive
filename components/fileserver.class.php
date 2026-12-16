@@ -472,11 +472,7 @@ class FileServer {
     Base::redirect($back);
   }
 
-  public static function handle_delete(): void {
-    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !isset($_POST['delete'])) return;
-    if (!Base::csrf_verify()) return;
-    $filename = Base::str_clean($_POST['delete']);
-    if (!Files::is_known($filename)) return;
+  private static function remove_file(string $filename): void {
     $filepath   = Base::data_path('files/' . $filename);
     $thumbpath  = Base::data_path('thumbs/' . $filename);
     $markerPath = S3::marker_path($filename);
@@ -509,6 +505,14 @@ class FileServer {
     $pubDir  = dirname($pubPath);
     if (file_exists($pubPath)) unlink($pubPath);
     if (is_dir($pubDir)) @rmdir($pubDir);
+  }
+
+  public static function handle_delete(): void {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST' || !isset($_POST['delete'])) return;
+    if (!Base::csrf_verify()) return;
+    $filename = Base::str_clean($_POST['delete']);
+    if (!Files::is_known($filename)) return;
+    self::remove_file($filename);
     $back = $_POST['_redirect'] ?? '/';
     if (!str_starts_with($back, '/') || str_starts_with($back, '//')) $back = '/';
     Base::redirect($back);
@@ -523,37 +527,7 @@ class FileServer {
       if (!is_string($raw) || strlen($raw) > 512) continue;
       $filename = Base::str_clean($raw);
       if (!Files::is_known($filename)) continue;
-      $filepath   = Base::data_path('files/' . $filename);
-      $thumbpath  = Base::data_path('thumbs/' . $filename);
-      $markerPath = S3::marker_path($filename);
-      if (file_exists($markerPath)) {
-        $marker = S3::read_marker($filename);
-        Base::audit('file_delete', hash('sha256', $filename));
-        if ($marker !== false && S3::is_configured()) {
-          S3::delete_object((string)($marker['key'] ?? $filename));
-          S3::update_s3_storage_bytes(-((int)($marker['size'] ?? 0)));
-        }
-        S3::delete_marker($filename);
-      } elseif (file_exists($filepath)) {
-        $filesize = (int)filesize($filepath);
-        Base::audit('file_delete', hash('sha256', $filename));
-        unlink($filepath);
-        if ($filesize > 0) Upload::update_storage_bytes(-$filesize);
-      }
-      if (file_exists($thumbpath)) unlink($thumbpath);
-      $markerpath = $thumbpath . '.webmaudio';
-      if (file_exists($markerpath)) unlink($markerpath);
-      $tagsDir = Base::data_path('tags');
-      if (is_dir($tagsDir)) {
-        $escaped = addcslashes($filename, '*?[\\');
-        foreach (glob("{$tagsDir}/*/{$escaped}.txt") as $tagFile) {
-          unlink($tagFile);
-        }
-      }
-      $pubPath = Files::public_path($filename);
-      $pubDir  = dirname($pubPath);
-      if (file_exists($pubPath)) unlink($pubPath);
-      if (is_dir($pubDir)) @rmdir($pubDir);
+      self::remove_file($filename);
     }
     $back = $_POST['_redirect'] ?? '/';
     if (!str_starts_with($back, '/') || str_starts_with($back, '//')) $back = '/';
@@ -572,6 +546,7 @@ class FileServer {
     $isLocal    = is_file($filePath);
     $isS3       = !$isLocal && file_exists($markerPath);
     if (!$isLocal && !$isS3) return;
+    if ($isS3 && !S3::is_configured()) return;
 
     if ($isLocal && filesize($filePath) > Base::INLINE_SIZE_LIMIT) return;
     if ($isS3) {
@@ -589,8 +564,7 @@ class FileServer {
     Base::memzero($content);
     if ($encrypted === false) return;
 
-    if ($isS3 && S3::is_configured()) {
-      $marker  = $marker ?? S3::read_marker($filename);
+    if ($isS3) {
       $s3Key   = is_array($marker) ? (string)($marker['key'] ?? $filename) : $filename;
       $oldSize = is_array($marker) ? (int)($marker['size'] ?? 0) : 0;
       $tmpNew  = tempnam(sys_get_temp_dir(), 'dd_s3ed_');
@@ -602,8 +576,9 @@ class FileServer {
       if ($newSize !== $oldSize) S3::update_s3_storage_bytes($newSize - $oldSize);
     } else {
       $oldSize = (int)filesize($filePath);
-      file_put_contents($filePath, $encrypted);
-      $newSize = (int)filesize($filePath);
+      $newSize = strlen($encrypted);
+      $tmpNew  = $filePath . '.enc';
+      if (file_put_contents($tmpNew, $encrypted) !== $newSize || !rename($tmpNew, $filePath)) { @unlink($tmpNew); return; }
       if ($newSize !== $oldSize) Upload::update_storage_bytes($newSize - $oldSize);
     }
 
@@ -638,8 +613,11 @@ class FileServer {
     Crypto::clear_cache();
     if ($encrypted === false) return;
     if (!Upload::check_storage_quota(strlen($encrypted))) return;
-    file_put_contents($filePath, $encrypted, LOCK_EX);
-    Upload::update_storage_bytes((int)filesize($filePath));
+    if (file_put_contents($filePath, $encrypted, LOCK_EX) !== strlen($encrypted)) {
+      @unlink($filePath);
+      Upload::update_storage_bytes(-strlen($encrypted));
+      return;
+    }
     Base::audit('file_create', hash('sha256', $filename));
     $tag  = isset($_POST['_tag'])  ? Base::str_clean($_POST['_tag'])  : null;
     $type = isset($_POST['_type']) ? Base::str_clean($_POST['_type']) : null;
@@ -689,6 +667,7 @@ class FileServer {
     $offset     = 0;
     $count      = 0;
     $useZip64   = false;
+    $usedNames  = [];
 
     foreach ($files as $filename) {
       $filepath   = Base::data_path('files/' . $filename);
@@ -697,6 +676,10 @@ class FileServer {
       if (!$isS3 && (!file_exists($filepath) || !is_file($filepath))) continue;
 
       $realName    = Files::real_name($filename);
+      $stem        = pathinfo($realName, PATHINFO_FILENAME);
+      $suffix      = substr($realName, strlen($stem));
+      for ($n = 2; isset($usedNames[strtolower($realName)]); $n++) $realName = "{$stem}-{$n}{$suffix}";
+      $usedNames[strtolower($realName)] = true;
       $mtime       = (int)filemtime($isS3 ? $markerPath : $filepath);
       [$dosTime, $dosDate] = self::zip_dos_datetime($mtime);
       $localOffset = $offset;
@@ -812,6 +795,7 @@ class FileServer {
     }
 
     $cdOffset = $offset;
+    if ($cdOffset > 0xFFFFFFFF || $count > 0xFFFF) $useZip64 = true;
     echo $centralDir;
 
     if ($useZip64) {
