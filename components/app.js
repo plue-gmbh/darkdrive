@@ -3,8 +3,9 @@
 //
 //   Media:       audio/video toggle playback in gallery tiles and detail view
 //   Gallery:     lazy-load pages via IntersectionObserver, infinite scroll
-//   Selection:   long-press (touch + mouse) to enter multi-select, shift-click range,
-//                ctrl/cmd-click toggle; bulk delete, bulk tag, selective zip download
+//   Selection:   long-press (pointer events, tolerates finger/trackpad jitter) to enter
+//                multi-select, shift-click range, ctrl/cmd-click toggle; bulk delete,
+//                bulk tag, selective zip download with its own size estimate
 //   Search:      debounced input filters gallery tiles and tags, fetches server results
 //   Upload:      sequential XHR queue with progress bar, drag-and-drop, wake lock,
 //                CSRF token, error overlay for failed files
@@ -124,9 +125,10 @@ document.addEventListener('DOMContentLoaded', function () {
   if (autoUpdate) setTimeout(function () { autoUpdate.submit(); }, 1500);
 
   var selecting = false;
-  var longPressTimer = null;
+  var PRESS_SLOP = 10;
+  var press = null;
+  var touchPress = false;
   var longPressTriggered = false;
-  var touchMoved = false;
   var lastToggledTile = null;
 
   function getTileDiv(el) {
@@ -198,27 +200,38 @@ document.addEventListener('DOMContentLoaded', function () {
     updateSelectionCount();
   }
 
-  document.addEventListener('mousedown', function(e) {
-    if (e.button !== 0) return;
-    var div = getTileDiv(e.target);
-    if (!div) return;
+  function cancelPress() {
+    if (press) clearTimeout(press.timer);
+    press = null;
+  }
+
+  document.addEventListener('pointerdown', function(e) {
+    cancelPress();
     longPressTriggered = false;
-    longPressTimer = setTimeout(function() {
+    touchPress = false;
+    var div = getTileDiv(e.target);
+    if (!div || !e.isPrimary || e.button !== 0 || e.target.closest('input')) return;
+    if (e.ctrlKey || e.metaKey || e.shiftKey) return;
+    touchPress = e.pointerType !== 'mouse';
+    press = { x: e.clientX, y: e.clientY, timer: setTimeout(function() {
+      press = null;
       longPressTriggered = true;
       toggleTile(div);
-    }, 500);
+    }, 500) };
   });
 
-  document.addEventListener('mouseup', function() {
-    clearTimeout(longPressTimer);
-    longPressTimer = null;
+  document.addEventListener('pointermove', function(e) {
+    if (press && Math.hypot(e.clientX - press.x, e.clientY - press.y) > PRESS_SLOP) cancelPress();
   });
 
-  document.addEventListener('mousemove', function() {
-    if (longPressTimer) {
-      clearTimeout(longPressTimer);
-      longPressTimer = null;
-    }
+  document.addEventListener('pointerup', cancelPress);
+  document.addEventListener('pointercancel', cancelPress);
+
+  ['contextmenu', 'dragstart'].forEach(function(type) {
+    document.addEventListener(type, function(e) {
+      if (touchPress) e.preventDefault();
+      else cancelPress();
+    });
   });
 
   document.addEventListener('click', function(e) {
@@ -246,50 +259,12 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     if (selecting) {
-
-      if (e.target.closest('.play-btn')) return;
+      if (!touchPress && e.target.closest('.play-btn')) return;
       e.preventDefault();
       e.stopPropagation();
       toggleTile(div);
     }
   }, true);
-
-  document.addEventListener('touchstart', function(e) {
-    var div = getTileDiv(e.target);
-    if (!div) return;
-    touchMoved = false;
-    longPressTriggered = false;
-    longPressTimer = setTimeout(function() {
-      longPressTriggered = true;
-      toggleTile(div);
-    }, 500);
-  }, { passive: true });
-
-  document.addEventListener('touchmove', function() {
-    touchMoved = true;
-    if (longPressTimer) {
-      clearTimeout(longPressTimer);
-      longPressTimer = null;
-    }
-  }, { passive: true });
-
-  document.addEventListener('touchend', function(e) {
-    clearTimeout(longPressTimer);
-    longPressTimer = null;
-    if (longPressTriggered) {
-      e.preventDefault();
-      return;
-    }
-    if (selecting && !touchMoved) {
-      var div = getTileDiv(e.target);
-      if (div) {
-        e.preventDefault();
-        toggleTile(div);
-      }
-    }
-  });
-
-
 
   document.addEventListener('keydown', function(e) {
     if (e.key === 'Escape' && selecting) {
@@ -317,21 +292,27 @@ document.addEventListener('DOMContentLoaded', function () {
   });
 
   function updateBulkTools() {
-    var count = document.querySelectorAll('main section > div[data-file].selected').length;
+    var tiles = document.querySelectorAll('main section > div[data-file].selected');
+    var count = tiles.length;
     var show = count > 0;
     if (bulkDeleteBtn) bulkDeleteBtn.style.display = show ? '' : 'none';
     if (bulkTagBtn)    bulkTagBtn.style.display    = show ? '' : 'none';
     normalTools.forEach(function(el) { el.style.display = show ? 'none' : ''; });
 
     var zipTitle = document.querySelector('#zip-overlay h3');
+    var zipSize = document.getElementById('zip-size');
     var zipAction = document.getElementById('zip-action');
-    if (zipTitle && zipAction) {
+    if (zipTitle && zipSize && zipAction) {
       if (show) {
+        var bytes = 0;
+        tiles.forEach(function(d) { bytes += parseInt(d.dataset.size, 10) || 0; });
+        zipSize.textContent = formatSize(bytes);
         zipTitle.textContent = 'Download ' + count + ' Selected File' + (count !== 1 ? 's' : '');
         zipAction.dataset.selectedMode = '1';
       } else {
         delete zipAction.dataset.selectedMode;
-        if (zipAction.dataset.origTitle) zipTitle.textContent = zipAction.dataset.origTitle;
+        zipTitle.textContent = zipAction.dataset.origTitle;
+        zipSize.textContent = zipAction.dataset.origSize;
       }
     }
   }
@@ -341,6 +322,7 @@ document.addEventListener('DOMContentLoaded', function () {
   if (_zipAction) {
     _zipAction.dataset.origHref = _zipAction.href;
     _zipAction.dataset.origTitle = _zipTitle ? _zipTitle.textContent : 'Download All Files';
+    _zipAction.dataset.origSize = document.getElementById('zip-size').textContent;
   }
 
   var _origUpdateCount = updateSelectionCount;
@@ -657,6 +639,7 @@ document.addEventListener('DOMContentLoaded', function () {
             fetchSearchResults(curQ, function (html) {
               if (!html) return;
               if (searchGallery) searchGallery.remove();
+              updateSelectionCount();
               searchGallery = document.createElement('section');
               searchGallery.className = 'search-gallery';
               searchGallery.innerHTML = html;
@@ -673,7 +656,7 @@ document.addEventListener('DOMContentLoaded', function () {
           clearTimeout(searchDebounce);
           if (searchAbort) searchAbort.abort();
           for (var t = 0; t < tagTiles.length; t++) tagTiles[t].style.display = '';
-          if (searchGallery) { searchGallery.remove(); searchGallery = null; }
+          if (searchGallery) { searchGallery.remove(); searchGallery = null; updateSelectionCount(); }
           restoreFooter();
         }
         return;
@@ -697,6 +680,7 @@ document.addEventListener('DOMContentLoaded', function () {
         fetchSearchResults(curQ, function (html) {
           section.dataset.searchActive = '1';
           section.innerHTML = '<h2 class="gallery-date">Searching for \u201C' + escHtml(searchInput.value) + '\u201D</h2>' + html;
+          updateSelectionCount();
           var dates = section.querySelectorAll(':scope > h2.gallery-date');
           for (var d = 1; d < dates.length; d++) dates[d].style.display = 'none';
           var count = section.querySelectorAll(':scope > div').length;
@@ -734,6 +718,8 @@ document.addEventListener('DOMContentLoaded', function () {
   const uploadErrors = [];
 
   function formatSize(bytes) {
+    if (bytes >= 1099511627776) return (bytes / 1099511627776).toFixed(2) + ' TB';
+    if (bytes >= 1073741824) return (bytes / 1073741824).toFixed(2) + ' GB';
     if (bytes >= 1048576) return (bytes / 1048576).toFixed(1) + ' MB';
     if (bytes >= 1024)    return Math.round(bytes / 1024) + ' KB';
     return bytes + ' B';
@@ -1120,6 +1106,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
     if ((e.ctrlKey || e.metaKey) && e.key === 's') {
       e.preventDefault();
+      dirty = false;
       form.submit();
     }
   });

@@ -50,9 +50,18 @@ class App {
     if (!file_exists(Base::data_path('index.php'))) @file_put_contents(Base::data_path('index.php'), "<?php http_response_code(403); exit;\n");
     Base::protect_data_dir();
     FileServer::protect_public_dir();
+    self::drop_array_params();
     if (!Base::session_works()) exit;
     Base::security_headers();
     self::parse_route();
+  }
+
+  private static function drop_array_params(): void {
+    $lists = ['files', 'hashes', 'bulk_delete', 'bulk_tag_files'];
+    $keep  = fn($v, $k) => is_string($v) || in_array($k, $lists, true);
+    $_GET    = array_filter($_GET, $keep, ARRAY_FILTER_USE_BOTH);
+    $_POST   = array_filter($_POST, $keep, ARRAY_FILTER_USE_BOTH);
+    $_COOKIE = array_filter($_COOKIE, 'is_string');
   }
 
   private static function dispatch_early(): void {
@@ -345,7 +354,7 @@ class App {
       <div class="share-overlay-box">
         <span class="share-close" id="zip-close">&times;</span>
         <h3><?= $z['title'] ?></h3>
-        <p><?= $z['label'] ?></p>
+        <p id="zip-size"><?= $z['label'] ?></p>
         <a href="<?= htmlspecialchars($z['url']) ?>" class="share-publish-btn" id="zip-action">Download ZIP</a>
       </div>
     </div>
@@ -506,7 +515,6 @@ Copyright © <?= date('Y') ?> plue GmbH – https://plue.tech
 
     if (isset($_GET['status']) || isset($_GET['update']) || isset($_GET['emergency'])) { ?><footer class="footer-bar"></footer><?php return; }
 
-    $uploadDir  = Base::data_path('files');
     $activeTag  = isset($_GET['tag'])  ? strtolower(Base::str_clean($_GET['tag']))  : '';
     $activeTagDir = $activeTag ? Base::resolve_tag_dir($activeTag) : null;
     $activeType = isset($_GET['type']) && in_array($_GET['type'], self::VALID_TYPES, true) ? $_GET['type'] : '';
@@ -516,13 +524,7 @@ Copyright © <?= date('Y') ?> plue GmbH – https://plue.tech
       if ($activeTag && (!$activeTagDir || !file_exists("{$activeTagDir}/{$sf}.txt"))) continue;
       if ($activeType !== '' && !Files::matches_type($sf, $activeType)) continue;
       $statCount++;
-      $localPath = "{$uploadDir}/{$sf}";
-      if (is_file($localPath)) {
-        $statBytes += (int)filesize($localPath);
-      } else {
-        $marker = S3::read_marker($sf);
-        if ($marker !== false) $statBytes += (int)($marker['plain_size'] ?? $marker['size'] ?? 0);
-      }
+      $statBytes += Files::stored_size($sf);
     }
     $statLabel = Base::format_bytes($statBytes);
     ?>
@@ -676,13 +678,12 @@ self.addEventListener('install',function(e){e.waitUntil(caches.open(CACHE).then(
 self.addEventListener('activate',function(e){e.waitUntil(caches.keys().then(function(keys){return Promise.all(keys.filter(function(k){return k!==CACHE&&k!==SHARED}).map(function(k){return caches.delete(k)}))}));self.clients.claim()});
 function shareSave(files){var tok=Date.now().toString(36)+'-'+Math.random().toString(36).slice(2,8);return caches.open(SHARED).then(function(c){var saved=0;function step(i){if(i>=files.length)return Promise.resolve();var f=files[i];return c.put('/__shared/'+tok+'-'+i+'/'+encodeURIComponent(f.name),new Response(f,{headers:{'Content-Type':f.type||'application/octet-stream'}})).then(function(){saved++;return step(i+1)})}return step(0).then(function(){return{saved:saved,total:files.length,err:''}},function(err){return{saved:saved,total:files.length,err:(err&&err.name)||'CacheError'}})})}
 function shareResult(r){if(!r.err)return Response.redirect('/?shared='+r.saved,303);return Response.redirect('/?share_failed='+encodeURIComponent(r.err)+'&saved='+r.saved+'&of='+r.total,303)}
-self.addEventListener('fetch',function(e){var req=e.request;if(req.method==='POST'&&new URL(req.url).pathname==='/share'){e.respondWith(req.formData().then(function(fd){return shareSave(fd.getAll('upload').filter(function(f){return f&&f.size}))}).then(shareResult).catch(function(err){return Response.redirect('/?share_failed='+encodeURIComponent((err&&err.name)||'ShareError'),303)}));return}if(req.method!=='GET')return;if(req.mode==='navigate'){e.respondWith(fetch(req).catch(function(){return caches.match('/offline')}));return}var path=new URL(req.url).pathname;var isShell=SHELL.some(function(s){return path===s||path.startsWith(s+'?')});if(isShell){e.respondWith(fetch(req).then(function(resp){var clone=resp.clone();caches.open(CACHE).then(function(c){c.put(req,clone)});return resp}).catch(function(){return caches.match(req,{ignoreSearch:true})}))}});
+self.addEventListener('fetch',function(e){var req=e.request;if(req.method==='POST'&&new URL(req.url).pathname==='/share'){e.respondWith(req.formData().then(function(fd){return shareSave(fd.getAll('upload').filter(function(f){return f&&f.size}))}).then(shareResult).catch(function(err){return Response.redirect('/?share_failed='+encodeURIComponent((err&&err.name)||'ShareError'),303)}));return}if(req.method!=='GET')return;if(req.mode==='navigate'){e.respondWith(fetch(req).catch(function(){return caches.match('/offline')}));return}var path=new URL(req.url).pathname;var isShell=SHELL.some(function(s){return path===s.split('?')[0]});if(isShell){e.respondWith(fetch(req).then(function(resp){var clone=resp.clone();caches.open(CACHE).then(function(c){c.put(req,clone)});return resp}).catch(function(){return caches.match(req,{ignoreSearch:true})}))}});
 <?php
     exit;
   }
 
   private static function manifest(): never {
-    $static = __DIR__ . '/../manifest.json';
     $iconV = filemtime(__DIR__ . '/../touchicon.png');
     header('Content-Type: application/manifest+json');
     header('Cache-Control: no-cache');

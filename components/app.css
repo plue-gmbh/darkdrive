@@ -1066,6 +1066,17 @@ main section > div[data-file] {
   -webkit-touch-callout: none;
 }
 
+@media (any-pointer: coarse) {
+  main section > div[data-file] figure {
+    -webkit-user-select: none;
+    user-select: none;
+  }
+
+  body.selecting {
+    cursor: pointer;
+  }
+}
+
 main section > div[data-file].selected figure > a {
   position: relative;
   display: block;

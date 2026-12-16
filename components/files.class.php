@@ -244,6 +244,7 @@ class Files {
       Base::memzero($password);
       self::rm_rf($tmpDir);
       self::rm_rf($profileDir);
+      if ($tmpS3) @unlink($tmpS3);
     }
   }
 
@@ -280,10 +281,10 @@ class Files {
 
   private static function resize_thumb_data(string $jpeg, int $max): ?string {
     if (!function_exists('imagecreatefromstring')) return $jpeg;
-    $img = imagecreatefromstring($jpeg);
+    $img = @imagecreatefromstring($jpeg);
     if (!$img) return null;
     $w = imagesx($img); $h = imagesy($img);
-    if ($w <= $max && $h <= $max) { imagedestroy($img); return $jpeg; }
+    if ($w <= $max && $h <= $max) return $jpeg;
     if ($w >= $h) {
       $nw = $max; $nh = (int) max(1, round($h * $max / $w));
     } else {
@@ -293,11 +294,9 @@ class Files {
     $bg = imagecolorallocate($thumb, 255, 255, 255);
     imagefill($thumb, 0, 0, $bg);
     imagecopyresampled($thumb, $img, 0, 0, 0, 0, $nw, $nh, $w, $h);
-    imagedestroy($img);
     ob_start();
     imagejpeg($thumb, null, 85);
     $out = ob_get_clean();
-    imagedestroy($thumb);
     return $out ?: null;
   }
 
@@ -309,11 +308,11 @@ class Files {
     if (!is_dir($thumbDir)) {
       mkdir($thumbDir, 0755, true);
     }
-    $img = imagecreatefromstring($data);
+    $img = @imagecreatefromstring($data);
     if (!$img) return;
     $w = imagesx($img);
     $h = imagesy($img);
-    if ($w <= 512 && $h <= 512) { imagedestroy($img); return; }
+    if ($w <= 512 && $h <= 512) return;
     if ($w >= $h) {
       $nw = 512; $nh = (int) max(1, round($h * 512 / $w));
     } else {
@@ -323,11 +322,9 @@ class Files {
     $bg    = imagecolorallocate($thumb, 255, 255, 255);
     imagefill($thumb, 0, 0, $bg);
     imagecopyresampled($thumb, $img, 0, 0, 0, 0, $nw, $nh, $w, $h);
-    imagedestroy($img);
     ob_start();
     imagejpeg($thumb, null, 85);
     $jpegData = ob_get_clean();
-    imagedestroy($thumb);
     $password = Base::enc_key();
     if ($password === '') return;
     $encrypted = Crypto::encrypt($jpegData, $password);
@@ -392,18 +389,15 @@ class Files {
     return isset(self::$fileIndex[$filename]);
   }
 
+  public static function stored_size(string $file): int {
+    $path = Base::data_path('files/' . $file);
+    if (is_file($path)) return (int)filesize($path);
+    $marker = S3::read_marker($file);
+    return $marker !== false ? (int)$marker['plain_size'] : 0;
+  }
+
   public static function filtered_plain_size(): int {
-    $total = 0;
-    foreach (self::filtered_files() as $file) {
-      $path = Base::data_path('files/' . $file);
-      if (is_file($path)) {
-        $total += (int)filesize($path);
-      } else {
-        $marker = S3::read_marker($file);
-        if ($marker !== false) $total += (int)($marker['plain_size'] ?? $marker['size'] ?? 0);
-      }
-    }
-    return $total;
+    return array_sum(array_map(self::stored_size(...), self::filtered_files()));
   }
 
   public static function handle_zip(): void { FileServer::handle_zip(); }
@@ -445,7 +439,7 @@ class Files {
   public static function render_tile(string $file): void {
     $allTags = Base::get_all_tags();
     ?>
-    <div data-file="<?= htmlspecialchars($file) ?>">
+    <div data-file="<?= htmlspecialchars($file) ?>" data-size="<?= self::stored_size($file) ?>">
       <?php self::preview($file) ?>
       <div>
         <?php foreach ($allTags as $tagName => $tagPath): $tagName = (string)$tagName; ?>
