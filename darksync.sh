@@ -3,7 +3,7 @@ set -euo pipefail
 
 # ── Darksync installer ───────────────────────────────────────────────────────
 # Usage (clone the repository first, then run the installer from it):
-#   git clone https://github.com/plue-gmbh/darkdrive.de.git
+#   git clone https://github.com/plue-gmbh/darkdrive.git
 #   cd darkdrive.de
 #   ./darksync.sh
 #   ./darksync.sh /path/to/backup
@@ -38,7 +38,7 @@ SCRIPT_SRC="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" 2>/dev/null && pwd)/$SCRIP
 mkdir -p "$INSTALL_DIR"
 
 if [ ! -f "$SCRIPT_SRC" ]; then
-  error "Could not find darksync.py next to this installer. Clone the repository and run ./darksync.sh from it: git clone https://github.com/plue-gmbh/darkdrive.de.git"
+  error "Could not find darksync.py next to this installer. Clone the repository and run ./darksync.sh from it: git clone https://github.com/plue-gmbh/darkdrive.git"
   exit 1
 fi
 if [ "$SCRIPT_SRC" != "$DEST" ]; then

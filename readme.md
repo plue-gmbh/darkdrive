@@ -17,7 +17,7 @@ A lean, security-first alternative to heavyweight self-hosted clouds. Store your
 ## Quick Start
 
 ```sh
-git clone https://github.com/plue-gmbh/darkdrive.de.git /var/www/drive.example.com
+git clone https://github.com/plue-gmbh/darkdrive.git /var/www/drive.example.com
 ```
 
 Point your domain's web root at that folder (Apache with `AllowOverride All`, PHP 8.1+, HTTPS, folder writable by PHP), then open `https://drive.example.com` and save the generated password. For nginx or a data directory outside the web root, see [Installation](#installation).
@@ -125,7 +125,7 @@ There is a two-way sync client. Downloads new/changed files read-only, trashes d
 Clone the repository and run the installer from it — the client code is delivered and audited via the version-controlled repo, never piped from a server:
 
 ```
-git clone https://github.com/plue-gmbh/darkdrive.de.git
+git clone https://github.com/plue-gmbh/darkdrive.git
 cd darkdrive.de
 ./darksync.sh
 ```
