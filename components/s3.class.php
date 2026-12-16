@@ -161,7 +161,6 @@ class S3 {
       if ($put_path !== null) {
         $put_fh = fopen($put_path, 'rb');
         if ($put_fh === false) {
-          curl_close($ch);
           return ['code' => 0, 'error' => 'Cannot open file: ' . basename($put_path), 'body' => '', 'raw_headers' => ''];
         }
         curl_setopt($ch, CURLOPT_PUT, true);
@@ -184,7 +183,6 @@ class S3 {
     $http_code   = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
     $header_size = (int)curl_getinfo($ch, CURLINFO_HEADER_SIZE);
     $curl_error  = curl_error($ch);
-    curl_close($ch);
     if ($put_fh !== null) fclose($put_fh);
 
     if ($response === false) {

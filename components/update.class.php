@@ -71,7 +71,7 @@ class Update {
       $remote = (int)trim((string)file_get_contents($cache));
     } else {
       $remote = self::fetch_remote_version();
-      if ($remote === null) return null;
+      if ($remote === null) { @touch($cache); return null; }
       @file_put_contents($cache, $remote);
     }
     if ($remote <= 0) return null;
@@ -103,7 +103,6 @@ class Update {
         $ch = curl_init($url);
         curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 3, CURLOPT_FOLLOWLOCATION => true]);
         $data = curl_exec($ch);
-        curl_close($ch);
       }
       $releaseTime = $data ? (int)trim($data) : 0;
       if ($releaseTime > 0) @file_put_contents($cache, $releaseTime);
@@ -120,7 +119,6 @@ class Update {
       $ch = curl_init($url);
       curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 3, CURLOPT_FOLLOWLOCATION => true]);
       $data = curl_exec($ch);
-      curl_close($ch);
     }
     if (!$data) return null;
     $v = (int)trim($data);
@@ -139,7 +137,6 @@ class Update {
       $ch = curl_init($url);
       curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 60, CURLOPT_FOLLOWLOCATION => true, CURLOPT_HTTPHEADER => $headers]);
       $data = curl_exec($ch);
-      curl_close($ch);
     }
     if (!$data) exit('Update failed: could not download package.');
 
@@ -150,7 +147,6 @@ class Update {
       $ch = curl_init($hashUrl);
       curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10, CURLOPT_FOLLOWLOCATION => true, CURLOPT_HTTPHEADER => $headers]);
       $expectedHash = curl_exec($ch);
-      curl_close($ch);
     }
     $expectedHash = trim((string)$expectedHash);
     if (!preg_match('/^[a-f0-9]{64}$/', $expectedHash)) exit('Update failed: could not fetch package checksum.');
@@ -163,7 +159,6 @@ class Update {
       $ch = curl_init($sigUrl);
       curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10, CURLOPT_FOLLOWLOCATION => true, CURLOPT_HTTPHEADER => $headers]);
       $sigContent = curl_exec($ch);
-      curl_close($ch);
     }
     if (!$sigContent) exit('Update failed: could not fetch package signature.');
     if (!function_exists('sodium_crypto_sign_verify_detached')) exit('Update failed: libsodium is required for signature verification.');
@@ -197,7 +192,8 @@ class Update {
       $stageDest = $stagingDir . '/' . $name;
       $stageDir  = dirname($stageDest);
       if (!is_dir($stageDir)) mkdir($stageDir, 0755, true);
-      if (file_put_contents($stageDest, $zip->getFromIndex($i)) === false) {
+      $content = $zip->getFromIndex($i);
+      if ($content === false || file_put_contents($stageDest, $content) !== strlen($content)) {
         $zip->close();
         unlink($tmpFile);
         self::cleanup_dir($stagingDir);
@@ -208,20 +204,19 @@ class Update {
     $zip->close();
     unlink($tmpFile);
 
-    if (is_dir($base . 'components')) {
-      foreach (scandir($base . 'components') as $component) {
-        if ($component === '.' || $component === '..') continue;
-        $path = $base . 'components/' . $component;
-        if (is_file($path)) unlink($path);
-      }
-    }
     foreach ($extracted as $name) {
       $dest = $base . $name;
       $dir  = dirname($dest);
       if (!is_dir($dir)) mkdir($dir, 0755, true);
-      rename($stagingDir . '/' . $name, $dest);
+      if (!rename($stagingDir . '/' . $name, $dest)) {
+        self::cleanup_dir($stagingDir);
+        exit('Update failed: could not replace ' . htmlspecialchars($name) . ' — check file permissions.');
+      }
     }
     self::cleanup_dir($stagingDir);
+    foreach (glob($base . 'components/*') ?: [] as $path) {
+      if (is_file($path) && !in_array('components/' . basename($path), $extracted, true)) unlink($path);
+    }
 
     $cache = Base::data_path('.version-remote');
     if (file_exists($cache)) unlink($cache);

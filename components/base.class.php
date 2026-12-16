@@ -75,6 +75,7 @@ class Base {
     ]);
 
     ini_set('session.gc_maxlifetime', (string)$lifetime);
+    ini_set('session.use_strict_mode', '1');
     session_cache_limiter('');
     if (!session_id()) session_start();
     if (empty($_SERVER['SERVER_NAME'])) return false;
