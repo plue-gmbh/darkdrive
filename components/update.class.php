@@ -208,7 +208,8 @@ class Update {
       $dest = $base . $name;
       $dir  = dirname($dest);
       if (!is_dir($dir)) mkdir($dir, 0755, true);
-      if (!rename($stagingDir . '/' . $name, $dest)) {
+      $src = $stagingDir . '/' . $name;
+      if (!@rename($src, $dest) && !(@unlink($dest) && rename($src, $dest))) {
         self::cleanup_dir($stagingDir);
         exit('Update failed: could not replace ' . htmlspecialchars($name) . ' — check file permissions.');
       }

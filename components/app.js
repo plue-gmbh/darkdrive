@@ -300,9 +300,9 @@ document.addEventListener('DOMContentLoaded', function () {
     normalTools.forEach(function(el) { el.style.display = show ? 'none' : ''; });
 
     var zipTitle = document.querySelector('#zip-overlay h3');
-    var zipSize = document.getElementById('zip-size');
+    var zipSize = document.getElementById('zip-size') || {};
     var zipAction = document.getElementById('zip-action');
-    if (zipTitle && zipSize && zipAction) {
+    if (zipTitle && zipAction) {
       if (show) {
         var bytes = 0;
         tiles.forEach(function(d) { bytes += parseInt(d.dataset.size, 10) || 0; });
@@ -322,7 +322,8 @@ document.addEventListener('DOMContentLoaded', function () {
   if (_zipAction) {
     _zipAction.dataset.origHref = _zipAction.href;
     _zipAction.dataset.origTitle = _zipTitle ? _zipTitle.textContent : 'Download All Files';
-    _zipAction.dataset.origSize = document.getElementById('zip-size').textContent;
+    var _zipSize = document.getElementById('zip-size');
+    _zipAction.dataset.origSize = _zipSize ? _zipSize.textContent : '';
   }
 
   var _origUpdateCount = updateSelectionCount;
