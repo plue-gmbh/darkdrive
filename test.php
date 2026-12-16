@@ -575,6 +575,19 @@ check_eq('XFF trimmed', $clientIp->invoke(null), '192.0.2.9');
 unset($_SERVER['HTTP_X_FORWARDED_FOR']);
 check_eq('trusted proxy no XFF', $clientIp->invoke(null), '203.0.113.1');
 
+section('Gallery selection');
+check('tiles carry their size',            str_contains(file_get_contents("$dir/components/files.class.php"), 'data-size="<?= self::stored_size($file) ?>"'));
+check('zip dialog size is addressable',    str_contains($appSrc, 'id="zip-size"') && str_contains($jsSrc, 'zipSize.textContent = formatSize(bytes)'));
+check('long-press tolerates jitter',       str_contains($jsSrc, '> PRESS_SLOP) cancelPress()'));
+check('every new press clears the last',   (bool) preg_match("/'pointerdown', function\(e\) \{\s+cancelPress\(\);\s+longPressTriggered = false;/", $jsSrc));
+check('touch long-press blocks native menu', str_contains($jsSrc, "['contextmenu', 'dragstart']"));
+
+section('PHP 8.5+ deprecations');
+foreach ($phpFiles as $f) {
+  if ($f === __FILE__) continue;
+  check(basename($f) . ' has no no-op closers', !preg_match('/\b(curl_close|imagedestroy|finfo_close)\(/', file_get_contents($f)));
+}
+
 // --- Upload rate limit ---
 // check_rate_limit() resolves its counter through Base::data_path(), which
 // cannot be redirected in-process, so this covers the fail-closed half: an
@@ -1266,6 +1279,53 @@ foreach (glob("$tmpData/files/*") as $f) @unlink($f);
 foreach (glob("$tmpData/tags/tag1/*") as $f) @unlink($f);
 @rmdir("$tmpData/tags/tag1"); @rmdir("$tmpData/tags");
 @rmdir("$tmpData/files"); @rmdir("$tmpData/thumbs"); @rmdir($tmpData);
+
+// --- A password change must carry tags over and survive an interruption ---
+// Tag directories are named with the old key, so skipping them left every tag
+// as ciphertext. A run that died halfway left a mix of old and new files that
+// the next run refused to verify. Subprocess: needs its own storage dir.
+section('Emergency tags + resume');
+$resDir    = sys_get_temp_dir() . '/dd_resume_' . getmypid();
+$resScript = $resDir . '.php';
+foreach (['files', 'tags', 'thumbs'] as $sub) @mkdir("$resDir/$sub", 0755, true);
+file_put_contents($resScript, '<?php
+define("DARKDRIVE_STORAGE_DIR", ' . var_export($resDir, true) . ');
+foreach (["base", "crypto", "s3", "files", "emergency"] as $c) require ' . var_export("$dir/components/", true) . ' . "$c.class.php";
+$d = DARKDRIVE_STORAGE_DIR; $names = [];
+foreach (["a.txt", "b.txt"] as $i => $n) {
+  $names[$i] = "2025010$i-120000-" . Crypto::encrypt_filename($n, "old");
+  file_put_contents("$d/files/{$names[$i]}", Crypto::encrypt($n, "old"));
+}
+$tag = Crypto::encrypt_filename("holiday", "old");
+mkdir("$d/tags/$tag"); touch("$d/tags/$tag/{$names[1]}.txt");
+$run = function (string $m, ...$a) { (new ReflectionMethod("Emergency", $m))->invoke(null, ...$a); };
+$ls  = fn($p) => array_values(array_diff(scandir($p), [".", ".."]));
+ob_start(fn() => "");
+$run("reencrypt_files", "$d/files", [$names[0]], "old", "new");
+$run("reencrypt_filenames", "$d/files", [$names[0]], "old", "new");
+$all = $ls("$d/files");
+$run("verify_files", "$d/files", $all, "old", "new");
+$run("reencrypt_files", "$d/files", $all, "old", "new");
+$run("reencrypt_filenames", "$d/files", $all, "old", "new");
+$run("reencrypt_tags", "old", "new");
+$run("reencrypt_tags", "old", "new");
+ob_end_clean();
+Crypto::clear_cache();
+$out = [];
+foreach ($ls("$d/files") as $f) $out[] = Crypto::decrypt_filename(substr($f, 16), "new") . "=" . Crypto::decrypt_any_to_string("$d/files/$f", "new");
+$tags = $ls("$d/tags");
+echo json_encode([
+  "files"  => $out,
+  "tag"    => count($tags) === 1 ? Crypto::decrypt_filename($tags[0], "new") : null,
+  "linked" => file_exists("$d/tags/{$tags[0]}/" . $ls("$d/files")[1] . ".txt"),
+]);
+');
+$resOut = json_decode(trim(shell_exec('php ' . escapeshellarg($resScript) . ' 2>&1') ?? ''), true);
+check_eq('interrupted run resumes cleanly', $resOut['files'] ?? null, ['a.txt=a.txt', 'b.txt=b.txt']);
+check_eq('tag name follows the new key',    $resOut['tag'] ?? null, 'holiday');
+check('tag still points at its file',       ($resOut['linked'] ?? null) === true);
+check('interrupted password is offered again', str_contains(file_get_contents("$dir/components/emergency.class.php"), 'Base::emergency_recovery_password() ?? Base::generate_passphrase()'));
+exec('rm -rf ' . escapeshellarg($resDir) . ' ' . escapeshellarg($resScript));
 
 // --- File serving: MIME types ---
 section('File serving: MIME types');
