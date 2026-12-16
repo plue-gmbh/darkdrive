@@ -14,6 +14,16 @@ A lean, security-first alternative to heavyweight self-hosted clouds. Store your
 
 ---
 
+## Quick Start
+
+```sh
+git clone https://github.com/plue-gmbh/darkdrive.de.git /var/www/drive.example.com
+```
+
+Point your domain's web root at that folder (Apache with `AllowOverride All`, PHP 8.1+, HTTPS, folder writable by PHP), then open `https://drive.example.com` and save the generated password. For nginx or a data directory outside the web root, see [Installation](#installation).
+
+---
+
 ## Features
 
 - **Encrypted at rest** — AES-256-GCM for file contents, filenames, tags, and thumbnails
