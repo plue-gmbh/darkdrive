@@ -10,7 +10,7 @@ A lean, security-first alternative to heavyweight self-hosted clouds. Store your
 
 [darkdrive.de](https://darkdrive.de) © 2026 [plue GmbH](https://plue.tech)
 
-<img src="screenshot.webp" alt="Darkdrive screenshot" width="546">
+<img src="screenshot.jpg" alt="Darkdrive screenshot" width="1201">
 
 ---
 
