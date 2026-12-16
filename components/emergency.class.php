@@ -4,7 +4,9 @@
 // Emergency — password change with full re-encryption for Darkdrive
 //
 //   Validates old password, then re-encrypts every file and filename with new key.
-//   Purges all thumbnails, re-encrypts tag directory references.
+//   Purges all thumbnails, re-encrypts tag names and their file references.
+//   An interrupted run resumes: the same new password is offered again and
+//   anything already converted is accepted as is.
 //   Streams progress via NDJSON for real-time UI feedback.
 //   Rate-limited, CSRF-protected, zeros all key material on completion.
 //
@@ -67,9 +69,10 @@ class Emergency {
     }
     $allFiles = array_merge($localFiles, $s3Files);
 
-    self::verify_files($filesDir, $localFiles, $input['old_password']);
-    self::verify_s3_files($s3Files, $input['old_password']);
+    self::verify_files($filesDir, $localFiles, $input['old_password'], $input['new_password']);
+    self::verify_s3_files($s3Files, $input['old_password'], $input['new_password']);
 
+    self::$recoveryNeeded = Base::has_emergency_recovery();
     Base::save_emergency_recovery($input['new_password']);
     register_shutdown_function(function() {
       if (!self::$recoveryNeeded) Base::clear_emergency_recovery();
@@ -79,6 +82,7 @@ class Emergency {
     self::reencrypt_s3_files($s3Files, $input['old_password'], $input['new_password']);
     self::purge_thumbs($thumbsDir);
     self::reencrypt_filenames($filesDir, $allFiles, $input['old_password'], $input['new_password']);
+    self::reencrypt_tags($input['old_password'], $input['new_password']);
 
     self::emit('password', '', 0, 0);
 
@@ -98,14 +102,7 @@ class Emergency {
     Crypto::clear_cache();
 
     $_SESSION = [];
-    if (ini_get('session.use_cookies')) {
-      $p = session_get_cookie_params();
-      setcookie(session_name(), '', 1, $p['path'], $p['domain'], $p['secure'], $p['httponly']);
-    }
     session_destroy();
-    if (isset($_COOKIE['enc_key'])) {
-      setcookie('enc_key', '', 1, '/', '', !empty($_SERVER['HTTPS']), true);
-    }
 
     echo json_encode(['ok' => true]) . "\n";
     exit;
@@ -168,13 +165,13 @@ class Emergency {
     return ['old_password' => $oldPassword, 'new_password' => $newPassword, 'new_auth_key' => $newAuthKey];
   }
 
-  private static function verify_files(string $filesDir, array $files, string $oldPassword): void {
+  private static function verify_files(string $filesDir, array $files, string $oldPassword, string $newPassword): void {
     $total = count($files);
     foreach ($files as $i => $f) {
       $path = $filesDir . '/' . $f;
       if (!is_file($path)) continue;
       self::emit('verify', $f, $i + 1, $total);
-      if (!Crypto::verify_decrypt($path, $oldPassword)) {
+      if (!Crypto::verify_decrypt($path, $oldPassword) && !Crypto::verify_decrypt($path, $newPassword)) {
         self::fail("Verification failed: {$f}");
       }
     }
@@ -191,6 +188,7 @@ class Emergency {
 
       if (!Crypto::decrypt_to_path($path, $oldPassword, $tmpPlain)) {
         @unlink($tmpPlain);
+        if (Crypto::verify_decrypt($path, $newPassword)) continue;
         self::fail("Decryption failed: {$f}");
       }
       if (!Crypto::encrypt_stream($tmpPlain, $tmpEnc, $newPassword)) {
@@ -218,7 +216,7 @@ class Emergency {
     }
   }
 
-  private static function verify_s3_files(array $s3Files, string $oldPassword): void {
+  private static function verify_s3_files(array $s3Files, string $oldPassword, string $newPassword): void {
     $total = count($s3Files);
     foreach ($s3Files as $i => $f) {
       $marker = S3::read_marker($f);
@@ -230,7 +228,7 @@ class Emergency {
         @unlink($tmp);
         self::fail("S3 download failed: {$f}");
       }
-      $ok = Crypto::verify_decrypt($tmp, $oldPassword);
+      $ok = Crypto::verify_decrypt($tmp, $oldPassword) || Crypto::verify_decrypt($tmp, $newPassword);
       @unlink($tmp);
       if (!$ok) self::fail("S3 verification failed: {$f}");
     }
@@ -257,7 +255,8 @@ class Emergency {
         @unlink($tmpEnc); @unlink($tmpPlain); @unlink($tmpNew);
         self::fail("S3 download failed: {$f}");
       }
-      if (!Crypto::decrypt_to_path($tmpEnc, $oldPassword, $tmpPlain)) {
+      if (!Crypto::decrypt_to_path($tmpEnc, $oldPassword, $tmpPlain)
+          && !Crypto::decrypt_to_path($tmpEnc, $newPassword, $tmpPlain)) {
         @unlink($tmpEnc); @unlink($tmpPlain); @unlink($tmpNew);
         self::fail("S3 decryption failed: {$f}");
       }
@@ -292,7 +291,10 @@ class Emergency {
       $encPart = $m[2];
 
       $plainName = Crypto::decrypt_filename($encPart, $oldPassword);
-      if ($plainName === false) self::fail("Filename decryption failed: {$f}");
+      if ($plainName === false) {
+        if (Crypto::decrypt_filename($encPart, $newPassword) !== false) continue;
+        self::fail("Filename decryption failed: {$f}");
+      }
 
       $newEncPart  = Crypto::encrypt_filename($plainName, $newPassword);
       $newFilename = $prefix . '-' . $newEncPart;
@@ -326,8 +328,22 @@ class Emergency {
     }
   }
 
+  private static function reencrypt_tags(string $oldPassword, string $newPassword): void {
+    $tagsDir = Base::data_path('tags');
+    if (!is_dir($tagsDir)) return;
+    $dirs  = array_values(array_filter(array_diff(scandir($tagsDir), ['.', '..']), fn($d) => is_dir($tagsDir . '/' . $d)));
+    $total = count($dirs);
+    foreach ($dirs as $i => $d) {
+      $name = Crypto::decrypt_filename_unwrap($d, $oldPassword);
+      if ($name === false) continue;
+      self::emit('rename', $d, $i + 1, $total);
+      $newDir = Crypto::encrypt_filename($name, $newPassword);
+      if ($newDir === false || !rename($tagsDir . '/' . $d, $tagsDir . '/' . $newDir)) self::fail("Tag rename failed: {$d}");
+    }
+  }
+
   public static function view(): void {
-    $passphrase = Base::generate_passphrase();
+    $passphrase = Base::emergency_recovery_password() ?? Base::generate_passphrase();
     ?>
     <div class="login-container">
       <h1 class="login-title">Change Password</h1>
