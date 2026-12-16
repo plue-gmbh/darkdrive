@@ -7,6 +7,8 @@ Options -Indexes
   RewriteCond %{HTTP:X-Darkdrive-Request} !^update$
   RewriteRule ^latest\.zip(\.sha256)?$ - [F,L,NC]
 
+  RewriteRule ^\.git - [F,L]
+
   RewriteRule ^manifest\.json$ index.php?route=manifest.json [NC,L]
 
   RewriteCond %{REQUEST_FILENAME} !-d
