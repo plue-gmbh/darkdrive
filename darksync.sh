@@ -52,9 +52,9 @@ ok "Installed $DEST"
 # ── install Python dependencies ──────────────────────────────────────────────
 
 info "Installing Python dependencies …"
-python3 -m pip install --user --quiet requests keyring 2>/dev/null \
-  || python3 -m pip install --quiet requests keyring 2>/dev/null \
-  || { error "Could not install Python packages. Run: pip install requests keyring"; exit 1; }
+python3 -m pip install --user --quiet requests cryptography 2>/dev/null \
+  || python3 -m pip install --quiet requests cryptography 2>/dev/null \
+  || { error "Could not install Python packages. Run: pip install requests cryptography"; exit 1; }
 ok "Python dependencies installed."
 
 # ── detect existing setup ────────────────────────────────────────────────────
@@ -119,8 +119,8 @@ else
     info "Server URL saved to $CONFIG"
   fi
 
-  # first interactive run (login + keyring save)
-  info "Running first sync (log in and save password to keyring) …"
+  # first interactive run (login + optional password save)
+  info "Running first sync (log in and optionally save the password) …"
   echo ""
   python3 "$DEST" "$BACKUP_DIR"
   echo ""
@@ -128,10 +128,11 @@ fi
 
 # ── set up cron job ──────────────────────────────────────────────────────────
 
-CRON_CMD="python3 $DEST $BACKUP_DIR"
+CRON_ARGS="$(printf '%q %q' "$DEST" "$BACKUP_DIR")"
+CRON_CMD="python3 $CRON_ARGS"
 
 setup_cron() {
-  if crontab -l 2>/dev/null | grep -qF "$DEST $BACKUP_DIR"; then
+  if crontab -l 2>/dev/null | grep -qF "$CRON_ARGS"; then
     info "Cron job already exists, skipping."
     return
   fi
@@ -148,7 +149,7 @@ setup_cron() {
 }
 
 if [ "$(uname)" = "Darwin" ] || [ "$(uname)" = "Linux" ]; then
-  if crontab -l 2>/dev/null | grep -qF "$DEST $BACKUP_DIR"; then
+  if crontab -l 2>/dev/null | grep -qF "$CRON_ARGS"; then
     info "Cron job already exists."
   else
     printf '\nSet up cron job to sync every 5 minutes? [Y/n] '
